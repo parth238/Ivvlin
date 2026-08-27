@@ -1,0 +1,15 @@
+.DS_Store
+.vercel
+node_modules/
+.next/
+/build
+/out
+
+# Cursor IDE (local plans and agent state)
+.cursor/
+.env*
+!.env.local.example
+!.env.example
+
+# Logs
+*.log

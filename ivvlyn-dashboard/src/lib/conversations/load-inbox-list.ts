@@ -1,0 +1,546 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Channel } from "@/lib/types";
+import type { TeamMember } from "@/components/dashboard/conversations/InboxTeamPanel";
+import { fetchLatestN8nPreviewsByLeadUuid } from "@/lib/conversations/n8n-messages";
+import { createServiceRoleClient } from "@/lib/supabase/service-role";
+import { compareInboxItems, resolveInboxActivityTimestamp } from "@/lib/inbox/inbox-surface-message";
+import { filterBillableLeads, isBrokerFormLead, type BrokerFormLeadFields } from "@/lib/leads/broker-form-lead";
+import { leadIsSiteVisitBucket } from "@/lib/dashboard/pipeline-buckets";
+import {
+  VOICE_CALLS_DEMO_CUTOFF_ISO,
+  type CrmDataMode,
+} from "@/lib/dashboard/crm-data-mode";
+
+export type InboxListItem = {
+  lead_id: string;
+  lead_uuid: string | null;
+  /** Present for an Inbox-only demo transcript (no CRM lead is created). */
+  voice_session_id?: string | null;
+  /** Present when this Inbox row represents one public.voice_calls record. */
+  voice_call_id?: string | null;
+  voice_transport?: "browser" | "phone" | null;
+  is_voice_demo?: boolean;
+  test_lead_id?: string | null;
+  test_lead_ref?: string | null;
+  lead_name: string | null;
+  phone: string | null;
+  email: string | null;
+  channel: Channel;
+  preview: string | null;
+  /** Last meaningful thread activity (for sort + list time). */
+  created_at: string;
+  lead_created_at: string;
+  score: number | null;
+  mode: "ai" | "human";
+  assigned_to_user_id: string | null;
+  inbox_starred: boolean;
+  first_response_due_at: string | null;
+  inbox_locked_until: string | null;
+  inbox_locked_by: string | null;
+  last_customer_message_at: string | null;
+  last_agent_response_at: string | null;
+  latest_conversation_status: string | null;
+  inbox_status: string | null;
+  follow_up_step: number;
+  follow_up_paused: boolean;
+  stage: string | null;
+  status: string | null;
+  has_site_visit: boolean;
+};
+
+type VoiceDemoSessionRow = {
+  id: string;
+  display_name: string;
+  transport: "browser" | "phone";
+  created_at: string;
+};
+
+/** Demo sessions intentionally have no lead. Surface them as voice-only Inbox rows. */
+async function fetchVoiceDemoItems(supabase: SupabaseClient, clientId: string): Promise<InboxListItem[]> {
+  const db = createServiceRoleClient() ?? supabase;
+  const { data: sessionData } = await db
+    .from("voice_sessions")
+    .select("id,display_name,transport,created_at")
+    .eq("client_id", clientId)
+    .eq("mode", "demo")
+    .order("created_at", { ascending: false })
+    .limit(100);
+  const sessions = (sessionData ?? []) as VoiceDemoSessionRow[];
+  if (!sessions.length) return [];
+  const ids = sessions.map((session) => session.id);
+  const { data: messageData } = await db
+    .from("messages")
+    .select("voice_session_id,message_body,created_at")
+    .in("voice_session_id", ids)
+    .order("created_at", { ascending: false })
+    .limit(ids.length * 20);
+  const latest = new Map<string, { preview: string; created_at: string }>();
+  for (const row of messageData ?? []) {
+    const typed = row as { voice_session_id?: string | null; message_body?: string | null; created_at?: string | null };
+    const sessionId = String(typed.voice_session_id ?? "");
+    if (!sessionId || latest.has(sessionId)) continue;
+    const preview = String(typed.message_body ?? "").trim();
+    if (preview) latest.set(sessionId, { preview, created_at: typed.created_at || new Date().toISOString() });
+  }
+  return sessions.map((session) => {
+    const message = latest.get(session.id);
+    return {
+      ...mapLeadToItem(
+        {
+          id: `voice-demo:${session.id}`,
+          lead_id: `voice-demo:${session.id}`,
+          name: session.display_name,
+          phone: null,
+          email: null,
+          score: null,
+          mode: "ai",
+          channel: "voice",
+          assigned_to_user_id: null,
+          inbox_status: null,
+          first_response_due_at: null,
+          sla_breached_at: null,
+          last_customer_message_at: null,
+          last_agent_response_at: null,
+          stage: null,
+          status: null,
+          message: null,
+          follow_up_step: 0,
+          follow_up_paused: false,
+          created_at: session.created_at,
+        },
+        new Set<string>(),
+        { preview: message?.preview ?? "Voice demo transcript", created_at: message?.created_at ?? session.created_at, channel: "voice" },
+      ),
+      lead_uuid: null,
+      voice_session_id: session.id,
+      voice_transport: session.transport,
+      is_voice_demo: true,
+      has_site_visit: false,
+    };
+  });
+}
+
+type VoiceCallDemoRow = {
+  id: string;
+  lead_id: string | null;
+  created_at: string;
+  ended_at: string | null;
+  status: string | null;
+  transcript: string | null;
+  summary: unknown;
+  metadata: unknown;
+};
+
+type TestLeadInboxRow = {
+  id: string;
+  ivvlin_lead_id: string | null;
+  name: string | null;
+  phone: string | null;
+  email: string | null;
+  score: number | null;
+  mode: "ai" | "human" | null;
+  inbox_status: string | null;
+  stage: string | null;
+  status: string | null;
+  follow_up_step: number | null;
+  follow_up_paused: boolean | null;
+  created_at: string;
+};
+
+function asObject(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function optionalString(value: unknown): string | null {
+  const text = String(value ?? "").trim();
+  return text || null;
+}
+
+function lastTranscriptLine(transcript: string | null): string | null {
+  const lines = String(transcript ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return lines.at(-1) ?? null;
+}
+
+/** Demo Inbox source: one row per voice call, never merged by lead. */
+async function fetchVoiceCallDemoItems(
+  supabase: SupabaseClient,
+  clientId: string,
+): Promise<InboxListItem[]> {
+  const db = createServiceRoleClient() ?? supabase;
+  const { data: callData, error: callError } = await db
+    .from("voice_calls")
+    .select("id,lead_id,created_at,ended_at,status,transcript,summary,metadata")
+    .eq("client_id", clientId)
+    .gte("created_at", VOICE_CALLS_DEMO_CUTOFF_ISO)
+    .order("created_at", { ascending: false })
+    .limit(250);
+  if (callError) throw callError;
+
+  const calls = (callData ?? []) as VoiceCallDemoRow[];
+  if (!calls.length) return [];
+
+  const testLeadIds = Array.from(
+    new Set(calls.map((call) => optionalString(call.lead_id)).filter((id): id is string => Boolean(id))),
+  );
+  const externalVisitIds = calls.map((call) => `voice-call:${call.id}`);
+
+  const [leadRes, visitRes] = await Promise.all([
+    testLeadIds.length
+      ? db
+          .from("leads_test")
+          .select("id,ivvlin_lead_id,name,phone,email,score,mode,inbox_status,stage,status,follow_up_step,follow_up_paused,created_at")
+          .eq("client_id", clientId)
+          .in("id", testLeadIds)
+      : Promise.resolve({ data: [], error: null }),
+    db
+      .from("site_visits_test")
+      .select("external_visit_id")
+      .eq("client_id", clientId)
+      .in("external_visit_id", externalVisitIds),
+  ]);
+  if (leadRes.error) throw leadRes.error;
+  if (visitRes.error) throw visitRes.error;
+
+  const leadById = new Map(
+    ((leadRes.data ?? []) as TestLeadInboxRow[]).map((lead) => [lead.id, lead]),
+  );
+  const visitByExternalId = new Set(
+    ((visitRes.data ?? []) as Array<{ external_visit_id?: string | null }>)
+      .map((row) => optionalString(row.external_visit_id))
+      .filter((id): id is string => Boolean(id)),
+  );
+
+  return calls
+    .map((call): InboxListItem => {
+      const metadata = asObject(call.metadata);
+      const summary = asObject(call.summary);
+      const summaryLead = asObject(summary.lead);
+      const lead = call.lead_id ? leadById.get(call.lead_id) : undefined;
+      const transportRaw = optionalString(metadata.transport);
+      const transport = transportRaw === "phone" || transportRaw === "browser" ? transportRaw : null;
+      const preview = lastTranscriptLine(call.transcript);
+      const hasSiteVisit =
+        visitByExternalId.has(`voice-call:${call.id}`) ||
+        Boolean(optionalString(summary.site_visit_id)) ||
+        Boolean(optionalString(metadata.site_visit_id));
+      const syntheticId = `voice-call:${call.id}`;
+
+      return {
+        lead_id: syntheticId,
+        lead_uuid: null,
+        voice_call_id: call.id,
+        voice_transport: transport,
+        is_voice_demo: true,
+        test_lead_id: lead?.id ?? optionalString(call.lead_id),
+        test_lead_ref: lead?.ivvlin_lead_id ?? null,
+        lead_name:
+          lead?.name ??
+          optionalString(summaryLead.name) ??
+          optionalString(metadata.contact_name) ??
+          "Voice caller",
+        phone:
+          lead?.phone ??
+          optionalString(summaryLead.phone) ??
+          optionalString(metadata.contact_phone),
+        email: lead?.email ?? null,
+        channel: "voice",
+        preview:
+          preview ??
+          (String(call.status ?? "").toLowerCase() === "started"
+            ? "Call in progress · transcript pending"
+            : "No transcript captured"),
+        created_at: call.ended_at ?? call.created_at,
+        lead_created_at: call.created_at,
+        score: lead?.score ?? null,
+        mode: lead?.mode === "human" ? "human" : "ai",
+        assigned_to_user_id: null,
+        inbox_starred: lead?.inbox_status === "pinned",
+        first_response_due_at: null,
+        inbox_locked_until: null,
+        inbox_locked_by: null,
+        last_customer_message_at: call.ended_at ?? call.created_at,
+        last_agent_response_at: call.ended_at ?? call.created_at,
+        latest_conversation_status: call.status === "completed" ? "resolved" : null,
+        inbox_status: lead?.inbox_status ?? null,
+        follow_up_step: lead?.follow_up_step ?? 0,
+        follow_up_paused: Boolean(lead?.follow_up_paused),
+        stage: lead?.stage ?? null,
+        status: lead?.status ?? call.status,
+        has_site_visit: hasSiteVisit,
+      };
+    })
+    .sort(compareInboxItems);
+}
+
+const LEAD_SELECT =
+  "id, client_id, lead_id:ivvlin_lead_id, name, phone, email, score, mode, channel, assigned_to_user_id, inbox_status, first_response_due_at, sla_breached_at, last_customer_message_at, last_agent_response_at, stage, status, message, follow_up_step, follow_up_paused, created_at, primary_project_name, property_interest, primary_source, sources";
+
+// Keep the opened Inbox aligned with its badge without scanning thousands of rows.
+const MAX_INBOX_LEADS = 400;
+const INBOX_PAGE_SIZE = 200;
+
+async function fetchAllInboxLeadRows(
+  supabase: SupabaseClient,
+  clientId: string,
+): Promise<LeadRow[]> {
+  const all: LeadRow[] = [];
+  let from = 0;
+
+  while (all.length < MAX_INBOX_LEADS) {
+    const to = Math.min(from + INBOX_PAGE_SIZE - 1, MAX_INBOX_LEADS - 1);
+    const { data, error } = await supabase
+      .from("leads")
+      .select(LEAD_SELECT)
+      .eq("client_id", clientId)
+      .order("created_at", { ascending: false })
+      .range(from, to);
+
+    if (error) throw error;
+    const batch = (data ?? []) as LeadRow[];
+    all.push(...batch);
+    if (batch.length < to - from + 1) break;
+    from += INBOX_PAGE_SIZE;
+  }
+
+  return filterBillableLeads(all, clientId) as LeadRow[];
+}
+
+/** Skip scanning nearly-empty `conversations` — live WhatsApp is in `messages`. */
+async function fetchLatestConversationByLead(
+  _supabase: SupabaseClient,
+  _clientId: string,
+  _leadIds: string[],
+): Promise<
+  Map<string, { preview: string | null; created_at: string; channel: Channel; conversation_status: string | null }>
+> {
+  return new Map();
+}
+
+type LeadRow = {
+  id: string;
+  lead_id: string;
+  name: string | null;
+  phone: string | null;
+  email: string | null;
+  score: number | null;
+  mode: "ai" | "human";
+  channel: Channel;
+  assigned_to_user_id: string | null;
+  inbox_status: string | null;
+  first_response_due_at: string | null;
+  sla_breached_at: string | null;
+  last_customer_message_at: string | null;
+  last_agent_response_at: string | null;
+  stage?: string | null;
+  status?: string | null;
+  message?: string | null;
+  follow_up_step?: number | null;
+  follow_up_paused?: boolean | null;
+  created_at?: string;
+};
+
+function resolveLeadListActivity(l: LeadRow, preview: string | null, overrideAt?: string): string {
+  const leadCreated = l.created_at ?? new Date().toISOString();
+  if (overrideAt) return overrideAt;
+  const candidate = l.last_customer_message_at ?? l.last_agent_response_at ?? leadCreated;
+  return resolveInboxActivityTimestamp(leadCreated, preview ?? "", candidate);
+}
+
+function mapLeadToItem(
+  l: LeadRow,
+  siteVisitLeadIds: Set<string>,
+  overrides?: Partial<InboxListItem>,
+): InboxListItem {
+  const resolved = l.inbox_status === "resolved";
+  const leadCreatedAt = l.created_at ?? new Date().toISOString();
+  const preview = overrides?.preview ?? null;
+  const stage = l.stage ?? null;
+  const status = l.status ?? null;
+  const followUpStep =
+    typeof l.follow_up_step === "number" && !Number.isNaN(l.follow_up_step)
+      ? l.follow_up_step
+      : Number(l.follow_up_step ?? 0);
+  const resolvedLeadId = l.lead_id?.trim() || l.id;
+
+  return {
+    lead_id: resolvedLeadId,
+    lead_uuid: l.id,
+    lead_name: l.name,
+    phone: l.phone,
+    email: l.email,
+    channel: l.channel,
+    preview,
+    created_at: overrides?.created_at ?? resolveLeadListActivity(l, preview),
+    lead_created_at: leadCreatedAt,
+    score: l.score,
+    mode: l.mode,
+    assigned_to_user_id: l.assigned_to_user_id ?? null,
+    inbox_starred: l.inbox_status === "pinned",
+    first_response_due_at: l.first_response_due_at ?? null,
+    inbox_locked_until: null,
+    inbox_locked_by: null,
+    last_customer_message_at: l.last_customer_message_at ?? null,
+    last_agent_response_at: l.last_agent_response_at ?? null,
+    latest_conversation_status: resolved ? "resolved" : overrides?.latest_conversation_status ?? null,
+    inbox_status: l.inbox_status ?? null,
+    follow_up_step: followUpStep,
+    follow_up_paused: Boolean(l.follow_up_paused),
+    stage,
+    status,
+    has_site_visit: leadIsSiteVisitBucket(resolvedLeadId, stage, status, siteVisitLeadIds) || siteVisitLeadIds.has(l.id),
+    ...overrides,
+  };
+}
+
+/** Backfill previews from n8n `messages` — always prefer the latest row when newer. */
+async function backfillN8nPreviews(
+  items: InboxListItem[],
+  supabase: SupabaseClient,
+): Promise<InboxListItem[]> {
+  const withUuid = items.filter((i) => i.lead_uuid);
+  if (!withUuid.length) return items;
+
+  const db = createServiceRoleClient() ?? supabase;
+  const latestByLead = await fetchLatestN8nPreviewsByLeadUuid(
+    db,
+    withUuid.map((i) => ({
+      uuid: i.lead_uuid!,
+      textLeadId: i.lead_id,
+      leadCreatedAt: i.lead_created_at,
+    })),
+  );
+
+  if (!latestByLead.size) return items;
+
+  return items
+    .map((row) => {
+      const hit = latestByLead.get(row.lead_id) ?? (row.lead_uuid ? latestByLead.get(row.lead_uuid) : undefined);
+      if (!hit) return row;
+      return {
+        ...row,
+        preview: hit.preview,
+        created_at: hit.created_at || row.created_at,
+      };
+    })
+    .sort(compareInboxItems);
+}
+
+/** N8N previews hydrate client-side in ConversationsClient — skip on SSR for speed. */
+const SKIP_SSR_N8N_BACKFILL = true;
+
+export async function fetchInboxList(
+  supabase: SupabaseClient,
+  clientId: string,
+  activeLeadId: string | null,
+  dataMode: CrmDataMode = "prod",
+): Promise<{ team: TeamMember[]; items: InboxListItem[]; resolvedActiveLeadId: string | null }> {
+  if (dataMode === "demo") {
+    const items = await fetchVoiceCallDemoItems(supabase, clientId);
+    const requestedItem = activeLeadId
+      ? items.find(
+          (item) =>
+            item.lead_id === activeLeadId ||
+            item.voice_call_id === activeLeadId ||
+            item.test_lead_id === activeLeadId ||
+            item.test_lead_ref === activeLeadId,
+        )
+      : null;
+    return {
+      team: [],
+      items,
+      resolvedActiveLeadId: requestedItem?.lead_id ?? items[0]?.lead_id ?? null,
+    };
+  }
+
+  const [teamRes, allLeadRows, visitRes] = await Promise.all([
+    supabase
+      .from("profiles")
+      .select("id, full_name, email, inbox_last_seen_at")
+      .eq("client_id", clientId)
+      .order("full_name", { ascending: true }),
+    fetchAllInboxLeadRows(supabase, clientId),
+    supabase.from("site_visits").select("lead_id").eq("client_id", clientId),
+  ]);
+
+  const leadIds = allLeadRows.map((l) => l.lead_id || l.id).filter(Boolean);
+  const latestByLead = await fetchLatestConversationByLead(supabase, clientId, leadIds);
+
+  const team = (teamRes.data ?? []) as TeamMember[];
+  const siteVisitLeadIds = new Set(
+    ((visitRes.data ?? []) as Array<{ lead_id?: string | null }>)
+      .map((r) => r.lead_id)
+      .filter((id): id is string => Boolean(id)),
+  );
+
+  const seenLeadIds = new Set<string>();
+  let items: InboxListItem[] = [];
+  for (const l of allLeadRows) {
+    const leadId = l.lead_id?.trim() || l.id;
+    if (!leadId || seenLeadIds.has(leadId)) continue;
+    seenLeadIds.add(leadId);
+    const conv = latestByLead.get(leadId) ?? (l.id ? latestByLead.get(l.id) : undefined);
+    const fallbackPreview = String(l.message ?? "").trim() || null;
+    const preview = conv?.preview ?? fallbackPreview;
+    const resolved =
+      (conv?.conversation_status ?? "").toLowerCase() === "resolved" ||
+      (l.inbox_status ?? "").toLowerCase() === "resolved";
+    items.push(
+      mapLeadToItem({ ...l, lead_id: leadId }, siteVisitLeadIds, {
+        preview,
+        created_at: conv?.created_at ?? resolveLeadListActivity(l, preview),
+        channel: conv?.channel ?? l.channel,
+        latest_conversation_status: resolved ? "resolved" : conv?.conversation_status ?? null,
+      }),
+    );
+  }
+
+  // Voice demos belong only to the explicit demo workspace. Production client
+  // inboxes must contain their own live leads and never another tenant's demo.
+  items.sort(compareInboxItems);
+
+  const isDeepUuid = activeLeadId
+    ? /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(activeLeadId)
+    : false;
+
+  const deepLinkPromise =
+    activeLeadId && !items.some((i) => i.lead_id === activeLeadId || i.lead_uuid === activeLeadId)
+      ? isDeepUuid
+        ? supabase
+            .from("leads")
+            .select(LEAD_SELECT)
+            .eq("client_id", clientId)
+            .eq("id", activeLeadId)
+            .maybeSingle()
+        : supabase
+            .from("leads")
+            .select(LEAD_SELECT)
+            .eq("client_id", clientId)
+            .eq("ivvlin_lead_id", activeLeadId)
+            .maybeSingle()
+      : Promise.resolve({ data: null });
+
+  const [withPreviews, deepLinkRes] = await Promise.all([
+    SKIP_SSR_N8N_BACKFILL ? Promise.resolve(items) : backfillN8nPreviews(items, supabase),
+    deepLinkPromise,
+  ]);
+
+  items = withPreviews;
+  const deep = deepLinkRes.data as LeadRow | null;
+  if (deep && !isBrokerFormLead(deep as BrokerFormLeadFields)) {
+    const deepLeadId = deep.lead_id?.trim() || deep.id;
+    if (!items.some((i) => i.lead_id === deepLeadId || i.lead_uuid === deep.id)) {
+      items = [mapLeadToItem({ ...deep, lead_id: deepLeadId }, siteVisitLeadIds), ...items];
+      if (!SKIP_SSR_N8N_BACKFILL) {
+        items = await backfillN8nPreviews(items, supabase);
+      }
+    }
+  }
+
+  const resolvedActiveLeadId = activeLeadId ?? items[0]?.lead_id ?? null;
+  return { team, items, resolvedActiveLeadId };
+}

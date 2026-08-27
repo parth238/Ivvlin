@@ -1,0 +1,11 @@
+/* TEAM */
+  Developer & Founder: Harshit
+  Agency: Ivvlin
+  Site: https://ivvlin.com/
+  Contact: contact@ivvlin.com
+  Location: Bengaluru, India
+
+/* SITE */
+  Standards: HTML5, CSS3, ES6+, W3C Validated, JSON-LD Schema.org, RFC 9116
+  Components: Vanilla CSS, Inter Font, Google Fonts API
+  Software: Custom AI Employees (Vaani AI), Next.js Dashboard, Supabase

@@ -1,0 +1,37 @@
+[
+  {
+    "project": "One Street",
+    "slug": "onestreet",
+    "prefill": "Interested in One Street, Share the brochure and location #OneStreet #Zepto"
+  },
+  {
+    "project": "The Grand Virasat",
+    "slug": "grandvirasat",
+    "prefill": "Interested in Grand Virasat, Share the brochure and location #GrandVirasat #Zepto"
+  },
+  {
+    "project": "Marina",
+    "slug": "marina",
+    "prefill": "Interested in Marina, Share the brochure and location #Marina #Zepto"
+  },
+  {
+    "project": "Miracle",
+    "slug": "miracle",
+    "prefill": "Interested in Miracle, Share the brochure and location #Miracle #Zepto"
+  },
+  {
+    "project": "Luxuria",
+    "slug": "luxuria",
+    "prefill": "Interested in Luxuria, Share the brochure and location #Luxuria #Zepto"
+  },
+  {
+    "project": "Riyasat Mahal",
+    "slug": "riyasatmahal",
+    "prefill": "Interested in Riyasat Mahal, Share the brochure and location #RiyasatMahal #Zepto"
+  },
+  {
+    "project": "Maharaja",
+    "slug": "maharaja",
+    "prefill": "Interested in Maharaja, Share the brochure and location #Maharaja #Zepto"
+  }
+]

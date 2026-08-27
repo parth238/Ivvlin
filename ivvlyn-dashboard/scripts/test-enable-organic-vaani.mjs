@@ -1,0 +1,40 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+const root = '/Users/harshitdivekar/ivvlyn';
+const input = process.env.VAANI_WORKFLOW_JSON || `${root}/assets/Vaani.json`;
+const output = path.join(os.tmpdir(), `vaani-organic-enabled-${process.pid}.json`);
+execFileSync('python3', [`${root}/ivvlyn-dashboard/scripts/patch_enable_organic_vaani.py`, input, output]);
+const workflow = JSON.parse(fs.readFileSync(output, 'utf8'));
+const node = (name) => workflow.nodes.find((n) => n.name === name);
+
+const gate = node('Check New Lead Project Engagement')?.parameters?.jsCode || '';
+const prompt = node('Claude API - Generate Message')?.parameters?.jsonBody || '';
+assert.match(gate, /isNormalWhatsappInbound/);
+assert.match(gate, /return true/);
+assert.match(prompt, /Investment ya Residential\?/);
+assert.match(prompt, /approximate budget kya hai\?/);
+const brochureGate = node('Brochure Gate')?.parameters?.jsCode || '';
+const introGuard = node('Skip Intro Video for Organic WhatsApp')?.parameters?.jsCode || '';
+assert.match(brochureGate, /!isOrganicWhatsapp/);
+assert.match(introGuard, /return isOrganicWhatsapp \? \[\] : \$input\.all\(\)/);
+const leadLookup = node('Normalize Lead Lookup')?.parameters?.jsCode || '';
+assert.match(leadLookup, /ivvlin_lead_id/);
+assert.match(leadLookup, /lead_id: String\(row\.lead_id \|\| row\.ivvlin_lead_id/);
+const leadFound = node('Check Lead Found')?.parameters?.conditions?.conditions?.[0]?.leftValue || '';
+assert.match(leadFound, /ivvlin_lead_id/);
+const replyParser = node('Parse Enhanced Reply')?.parameters?.jsCode || '';
+assert.match(replyParser, /Investment is a stated goal/);
+assert.match(replyParser, /steady rental income hai, capital appreciation/);
+const budgetMatcher = node('Budget Matcher')?.parameters?.jsCode || '';
+assert.match(budgetMatcher, /hey\+/);
+const newLeadPayload = node('Prep New Lead Payload')?.parameters?.jsCode || '';
+assert.match(newLeadPayload, /organicGreeting \? ''/);
+const prepWa = node('Prepare WA Request')?.parameters?.jsCode || '';
+assert.match(prepWa, /Investment ya Residential\?/);
+assert.match(prepWa, /approximate budget kya hai\?/);
+console.log('OK: normal WhatsApp inbound welcome message format matches user specification.');

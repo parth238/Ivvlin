@@ -1,0 +1,30 @@
+# Ivvlin — Autonomous AI Employees & Lead Conversion Agency
+
+> Ivvlin builds human-grade AI employees that capture leads within 60 seconds, qualify prospects 24/7, hold instant voice calls and WhatsApp conversations, and automatically schedule site visits directly into your CRM.
+
+## Core Product: Vaani by Ivvlin
+
+- **Primary Focus**: Autonomous AI Sales Employee tailored for Real Estate developers, agencies, and brokers.
+- **Key Capability**: Outbound and inbound lead response in under 60 seconds across Meta Ads, website forms, WhatsApp, and CRM triggers.
+- **Channels**: Voice (AI voice agent calls), WhatsApp multi-turn chat, CRM updates (Zoho, Salesforce, HubSpot, LeadSquared).
+- **Core Outcome**: Eliminates lost leads from slow follow-up times, increases site visit booking rates, and works 24/7.
+
+## Key Services
+
+- **Autonomous AI Employees**: Pre-trained AI agents for sales qualification, appointment booking, and lead re-engagement.
+- **Custom Workflow Automation**: Deep CRM integrations, automated WhatsApp message flows, and real-time dashboard analytics.
+- **Voice AI Callers**: Natural conversational voice agents trained to qualify buyer intent and schedule site visits.
+
+## Target Markets & Geographic Coverage
+
+- **Primary Region**: India (Bengaluru, Mumbai, Delhi-NCR, Pune, Hyderabad, Chennai, Kolkata).
+- **Global Coverage**: Global real estate developers and sales organizations (UAE / Dubai, US, SEA).
+
+## Pages & Documentation
+
+- [Homepage](https://ivvlin.com/): Agency overview, key features, and live AI employee demo workflow.
+- [Vaani AI Employee](https://ivvlin.com/vaani.html): Deep-dive into Vaani's real estate automation capabilities, features, and FAQs.
+- [Services](https://ivvlin.com/services.html): Complete breakdown of custom AI employee solutions and integration capabilities.
+- [Pricing](https://ivvlin.com/pricing.html): ROI metrics, transparent tiers, and custom setup options.
+- [About Ivvlin](https://ivvlin.com/about.html): Company mission, founder story, and why fast lead response matters.
+- [Contact / Book Demo](https://ivvlin.com/contact.html): Schedule a live 20-minute product demo with founder Harshit.
